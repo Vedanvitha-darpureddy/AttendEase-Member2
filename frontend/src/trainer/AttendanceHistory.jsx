@@ -129,6 +129,7 @@ function AttendanceHistory() {
     has_prev: false,
   });
   const [loadingRecords, setLoadingRecords] = useState(true);
+  const [dateHoliday, setDateHoliday] = useState(null);
   const [apiError, setApiError] = useState(null);
 
   // 1. Load assigned batches for Phase/Batch dropdowns
@@ -219,11 +220,13 @@ function AttendanceHistory() {
             has_prev: false,
           }
         );
+        setDateHoliday(data?.holiday || null);
         setApiError(null);
       })
       .catch((error) => {
         if (!isMounted) return;
         setRecords([]);
+        setDateHoliday(null);
         setApiError(error);
       })
       .finally(() => {
@@ -714,6 +717,27 @@ function AttendanceHistory() {
           </div>
         </div>
 
+        {dateHoliday && (
+          <div className="status-banner warning" role="status">
+            <div className="status-banner-content">
+              <Calendar size={18} />
+              <div>
+                <strong>
+                  Academy Holiday ({dateHoliday.holiday_date}):{" "}
+                  {dateHoliday.holiday_name}
+                </strong>
+                <p>
+                  This date is an academy holiday
+                  {dateHoliday.holiday_type_label
+                    ? ` (${dateHoliday.holiday_type_label})`
+                    : ""}
+                  . Holidays are not treated as absences.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {loadingRecords ? (
           <div className="panel-loading history-loading">
             <Loader2 size={20} className="spin-icon" />
@@ -722,11 +746,19 @@ function AttendanceHistory() {
         ) : records.length === 0 ? (
           <div className="empty-state">
             <History size={30} />
-            <h4>No attendance records found</h4>
+            <h4>
+              {dateHoliday
+                ? `Holiday: ${dateHoliday.holiday_name}`
+                : "No attendance records found"}
+            </h4>
             <p>
-              {hasActiveFilters
-                ? "No records match your selected filters. Try adjusting or clearing filters."
-                : "No attendance has been submitted yet for your assigned batches."}
+              {dateHoliday
+                ? `${dateHoliday.holiday_date} is a non-working holiday (${
+                    dateHoliday.holiday_type_label || "Holiday"
+                  }), so no absence is recorded.`
+                : hasActiveFilters
+                  ? "No records match your selected filters. Try adjusting or clearing filters."
+                  : "No attendance has been submitted yet for your assigned batches."}
             </p>
             {hasActiveFilters && (
               <button
@@ -776,7 +808,14 @@ function AttendanceHistory() {
                         <td>
                           <div className="cell-primary">{rec.batch_name}</div>
                         </td>
-                        <td>{formatDisplayDate(rec.attendance_date)}</td>
+                        <td>
+                          <div>{formatDisplayDate(rec.attendance_date)}</div>
+                          {rec.is_holiday && (
+                            <span className="badge-pill badge-lavender">
+                              Holiday: {rec.holiday_name}
+                            </span>
+                          )}
+                        </td>
                         <td>
                           <span className={pill.className}>{pill.label}</span>
                         </td>
@@ -827,6 +866,11 @@ function AttendanceHistory() {
                         <strong>Date:</strong>{" "}
                         {formatDisplayDate(rec.attendance_date)}
                       </span>
+                      {rec.is_holiday && (
+                        <span>
+                          <strong>Holiday:</strong> {rec.holiday_name}
+                        </span>
+                      )}
                       {rec.attendance_status === "LATE" && rec.arrival_time && (
                         <span>
                           <strong>Arrival:</strong>{" "}

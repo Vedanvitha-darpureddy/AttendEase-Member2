@@ -7,6 +7,14 @@ from flask import Blueprint, g, jsonify, request
 
 from config.database import get_db_connection
 from middleware.auth import trainer_required
+from services.calendar_service import build_monthly_calendar_payload, parse_month_param
+from services.holiday_service import (
+    ALL_HOLIDAY_TYPES,
+    get_holiday_for_date,
+    get_holidays_for_month,
+    get_upcoming_holidays,
+    normalize_holiday_type,
+)
 
 VALID_ATTENDANCE_STATUSES = {"PRESENT", "ABSENT", "LATE", "ON_LEAVE"}
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -281,7 +289,6 @@ def get_trainer_batches():
     finally:
         close_database(cursor, connection)
 
-
 # ============================================================
 # 2. GET LEARNERS IN AN ASSIGNED BATCH
 # GET /api/trainer/batches/<batch_id>/students
@@ -435,7 +442,6 @@ def get_batch_students(batch_id):
     finally:
         close_database(cursor, connection)
 
-
 def _parse_iso_date(raw_value, field_name="attendance_date"):
     """Validate and parse YYYY-MM-DD date strings."""
     if not isinstance(raw_value, str) or not DATE_PATTERN.match(raw_value.strip()):
@@ -559,22 +565,13 @@ def submit_trainer_attendance():
         if error_response:
             return error_response
 
-        # Block attendance on academy holidays.
-        cursor.execute(
-            """
-            SELECT holiday_id, holiday_name
-            FROM holidays
-            WHERE holiday_date = %s
-            LIMIT 1
-            """,
-            (parsed_date,),
-        )
-        holiday = cursor.fetchone()
+        # Block attendance on Sundays and academy holidays.
+        holiday = get_holiday_for_date(cursor, parsed_date)
         if holiday:
             return (
                 jsonify(
                     {
-                        "error": f"Attendance cannot be marked on an academy holiday ({holiday['holiday_name']})."
+                        "error": f"Attendance cannot be marked on a holiday ({holiday['holiday_name']})."
                     }
                 ),
                 400,
@@ -818,7 +815,6 @@ def submit_trainer_attendance():
     finally:
         close_database(cursor, connection)
 
-
 # ============================================================
 # 4. GET ATTENDANCE HISTORY / SESSION CONTEXT
 # GET /api/trainer/attendance
@@ -1035,7 +1031,7 @@ def get_trainer_attendance():
 
         where_sql = " AND ".join(where_clauses)
 
-        # Compute summary across ALL matching filtered records (not just current page).
+        # Compute summary across ALL matching filtered records (excluding Sundays & holidays from attendance percentage).
         cursor.execute(
             f"""
             SELECT
@@ -1043,7 +1039,10 @@ def get_trainer_attendance():
                 COALESCE(SUM(a.attendance_status = 'PRESENT'), 0) AS present_count,
                 COALESCE(SUM(a.attendance_status = 'ABSENT'), 0) AS absent_count,
                 COALESCE(SUM(a.attendance_status = 'LATE'), 0) AS late_count,
-                COALESCE(SUM(a.attendance_status = 'ON_LEAVE'), 0) AS on_leave_count
+                COALESCE(SUM(a.attendance_status = 'ON_LEAVE'), 0) AS on_leave_count,
+                COALESCE(SUM(a.attendance_status = 'PRESENT' AND DAYOFWEEK(a.attendance_date) <> 1 AND h.holiday_id IS NULL), 0) AS valid_present_count,
+                COALESCE(SUM(a.attendance_status = 'ABSENT' AND DAYOFWEEK(a.attendance_date) <> 1 AND h.holiday_id IS NULL), 0) AS valid_absent_count,
+                COALESCE(SUM(a.attendance_status = 'LATE' AND DAYOFWEEK(a.attendance_date) <> 1 AND h.holiday_id IS NULL), 0) AS valid_late_count
             FROM attendance a
             INNER JOIN trainer_batches tb
                 ON tb.batch_id = a.batch_id
@@ -1059,6 +1058,8 @@ def get_trainer_attendance():
                 ON tr.trainer_id = a.trainer_id
             INNER JOIN users tu
                 ON tu.user_id = tr.user_id
+            LEFT JOIN holidays h
+                ON h.holiday_date = a.attendance_date
             WHERE {where_sql}
             """,
             tuple(params),
@@ -1069,10 +1070,13 @@ def get_trainer_attendance():
         absent_count = int(agg.get("absent_count") or 0)
         late_count = int(agg.get("late_count") or 0)
         on_leave_count = int(agg.get("on_leave_count") or 0)
+        valid_present = int(agg.get("valid_present_count") or 0)
+        valid_absent = int(agg.get("valid_absent_count") or 0)
+        valid_late = int(agg.get("valid_late_count") or 0)
 
-        denominator = present_count + absent_count + late_count
+        denominator = valid_present + valid_absent + valid_late
         attendance_percentage = (
-            round(((present_count + late_count) / denominator) * 100, 1)
+            round(((valid_present + valid_late) / denominator) * 100, 1)
             if denominator > 0
             else None
         )
@@ -1114,6 +1118,9 @@ def get_trainer_attendance():
                 a.remarks,
                 a.marked_at,
                 a.updated_at,
+                h.holiday_id AS db_holiday_id,
+                h.holiday_name AS db_holiday_name,
+                h.holiday_type AS db_holiday_type,
                 (
                     EXISTS(
                         SELECT 1
@@ -1146,6 +1153,8 @@ def get_trainer_attendance():
                 ON tr.trainer_id = a.trainer_id
             INNER JOIN users tu
                 ON tu.user_id = tr.user_id
+            LEFT JOIN holidays h
+                ON h.holiday_date = a.attendance_date
             WHERE {where_sql}
             ORDER BY a.attendance_date DESC, u.full_name ASC, a.attendance_id ASC
             {limit_sql}
@@ -1154,30 +1163,39 @@ def get_trainer_attendance():
         )
         rows = cursor.fetchall()
 
-        records = [
-            {
-                "attendance_id": row["attendance_id"],
-                "learner_id": row["learner_id"],
-                "student_id": row["learner_code"] or str(row["learner_id"]),
-                "learner_name": row["learner_name"],
-                "learner_email": row["learner_email"],
-                "batch_id": row["batch_id"],
-                "batch_name": row["batch_name"],
-                "phase_id": row["phase_id"],
-                "phase_name": row["phase_name"],
-                "trainer_id": row["trainer_id"],
-                "trainer_name": row["trainer_name"],
-                "attendance_date": format_iso(row["attendance_date"]),
-                "attendance_status": row["attendance_status"],
-                "arrival_time": format_iso(row["arrival_time"]),
-                "absence_reason": row["absence_reason"],
-                "remarks": row["remarks"],
-                "marked_at": format_iso(row["marked_at"]),
-                "updated_at": format_iso(row["updated_at"]),
-                "is_leave_protected": bool(row["is_leave_protected"]),
-            }
-            for row in rows
-        ]
+        records = []
+        for row in rows:
+            att_dt = row["attendance_date"]
+            is_sun = hasattr(att_dt, "weekday") and att_dt.weekday() == 6
+            has_db_hol = row["db_holiday_id"] is not None
+            hol_name = row["db_holiday_name"] or ("Sunday (Weekly Holiday)" if is_sun else None)
+            hol_type = row["db_holiday_type"] or ("WEEKLY" if is_sun else None)
+            records.append(
+                {
+                    "attendance_id": row["attendance_id"],
+                    "learner_id": row["learner_id"],
+                    "student_id": row["learner_code"] or str(row["learner_id"]),
+                    "learner_name": row["learner_name"],
+                    "learner_email": row["learner_email"],
+                    "batch_id": row["batch_id"],
+                    "batch_name": row["batch_name"],
+                    "phase_id": row["phase_id"],
+                    "phase_name": row["phase_name"],
+                    "trainer_id": row["trainer_id"],
+                    "trainer_name": row["trainer_name"],
+                    "attendance_date": format_iso(att_dt),
+                    "attendance_status": row["attendance_status"],
+                    "arrival_time": format_iso(row["arrival_time"]),
+                    "absence_reason": row["absence_reason"],
+                    "remarks": row["remarks"],
+                    "marked_at": format_iso(row["marked_at"]),
+                    "updated_at": format_iso(row["updated_at"]),
+                    "is_leave_protected": bool(row["is_leave_protected"]),
+                    "is_holiday": bool(has_db_hol or is_sun),
+                    "holiday_name": hol_name,
+                    "holiday_type": hol_type,
+                }
+            )
 
         effective_limit = limit if use_pagination else (total_records or 1)
         total_pages = (
@@ -1200,28 +1218,11 @@ def get_trainer_attendance():
         }
 
         if batch_id is not None and parsed_date is not None:
-            cursor.execute(
-                """
-                SELECT holiday_id, holiday_date, holiday_name, description
-                FROM holidays
-                WHERE holiday_date = %s
-                LIMIT 1
-                """,
-                (parsed_date,),
-            )
-            holiday = cursor.fetchone()
-            response_payload["holiday"] = (
-                {
-                    "holiday_id": holiday["holiday_id"],
-                    "holiday_date": format_iso(holiday["holiday_date"]),
-                    "holiday_name": holiday["holiday_name"],
-                    "description": holiday["description"],
-                }
-                if holiday
-                else None
-            )
+            response_payload["holiday"] = get_holiday_for_date(cursor, parsed_date)
             approved_map = _get_approved_leaves_map(cursor, batch_id, parsed_date)
             response_payload["approved_leaves"] = list(approved_map.values())
+        elif parsed_date is not None:
+            response_payload["holiday"] = get_holiday_for_date(cursor, parsed_date)
 
         return jsonify(response_payload), 200
 
@@ -1229,7 +1230,6 @@ def get_trainer_attendance():
         return jsonify({"error": "Failed to fetch attendance records."}), 500
     finally:
         close_database(cursor, connection)
-
 
 # ============================================================
 # 5. CORRECT AN ATTENDANCE RECORD (WITH AUDIT LOG)
@@ -1386,6 +1386,18 @@ def correct_trainer_attendance(attendance_id):
                 400,
             )
 
+        holiday = get_holiday_for_date(cursor, attendance_date)
+        if holiday:
+            connection.rollback()
+            return (
+                jsonify(
+                    {
+                        "error": f"Attendance cannot be marked or modified on a holiday ({holiday['holiday_name']})."
+                    }
+                ),
+                400,
+            )
+
         # Approved leave protection: check leave_applications (APPROVED) & official_leave_permissions.
         approved_leaves = _get_approved_leaves_map(cursor, batch_id, attendance_date)
         if learner_id in approved_leaves:
@@ -1503,7 +1515,6 @@ def correct_trainer_attendance(attendance_id):
     finally:
         close_database(cursor, connection)
 
-
 # ============================================================
 # 6. GET CORRECTION AUDIT HISTORY FOR AN ATTENDANCE RECORD
 # GET /api/trainer/attendance/<attendance_id>/corrections
@@ -1607,7 +1618,6 @@ def get_attendance_corrections(attendance_id):
         return jsonify({"error": "Failed to fetch correction history."}), 500
     finally:
         close_database(cursor, connection)
-
 
 # ============================================================
 # 7. TRAINER READ-ONLY LEAVE REQUESTS (ASSIGNED BATCHES ONLY)
@@ -1844,7 +1854,6 @@ def get_trainer_leave_requests():
     finally:
         close_database(cursor, connection)
 
-
 @trainer_bp.route("/leave-requests/<int:leave_id>", methods=["GET"])
 @trainer_required
 def get_trainer_leave_request_detail(leave_id):
@@ -1944,7 +1953,6 @@ def get_trainer_leave_request_detail(leave_id):
         return jsonify({"error": "Failed to fetch leave request detail."}), 500
     finally:
         close_database(cursor, connection)
-
 
 # ============================================================
 # 8. TRAINER DASHBOARD SUMMARY, ANALYTICS & PENDING LEAVES
@@ -2124,12 +2132,19 @@ def get_trainer_dashboard():
         late_arrivals = int(dist.get("late_arrivals") or 0)
         on_leave_today = int(dist.get("on_leave_today") or 0)
 
+        today_holiday = get_holiday_for_date(cursor, target_date)
+        upcoming_holidays = get_upcoming_holidays(cursor, limit=6)
+
         total_marked = present_today + absent_today + late_arrivals + on_leave_today
         rate_denom = present_today + absent_today + late_arrivals
         attendance_percentage = (
-            round(((present_today + late_arrivals) / rate_denom) * 100, 1)
-            if rate_denom > 0
-            else 0.0
+            0.0
+            if today_holiday
+            else (
+                round(((present_today + late_arrivals) / rate_denom) * 100, 1)
+                if rate_denom > 0
+                else 0.0
+            )
         )
 
         # 5. Pending leave requests count & recent pending list (assigned batches only)
@@ -2272,11 +2287,162 @@ def get_trainer_dashboard():
                     "assigned_batches": assigned_batches,
                     "recent_activity": recent_activity,
                     "pending_leave_requests": pending_leave_requests,
+                    "today_holiday": today_holiday,
+                    "upcoming_holidays": upcoming_holidays,
                 }
             ),
             200,
         )
     except mysql.connector.Error:
         return jsonify({"error": "Failed to load trainer dashboard data."}), 500
+    finally:
+        close_database(cursor, connection)
+
+@trainer_bp.route("/holidays", methods=["GET"])
+@trainer_required
+def list_trainer_holidays():
+    today = date.today()
+    raw_year = request.args.get("year")
+    raw_month = request.args.get("month")
+    try:
+        year = int(raw_year) if raw_year not in (None, "") else today.year
+        month = int(raw_month) if raw_month not in (None, "") else today.month
+        if year < 2000 or year > 2100 or month < 1 or month > 12:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({"error": "Valid month (1-12) and year (2000-2100) are required."}), 400
+
+    raw_type = (request.args.get("type") or "ALL").strip().upper()
+    if raw_type == "ALL":
+        type_filter = "ALL"
+    else:
+        type_filter = normalize_holiday_type(raw_type, allow_weekly=True)
+        if not type_filter or type_filter not in ALL_HOLIDAY_TYPES:
+            return jsonify({"error": "Invalid holiday type filter."}), 400
+
+    connection = get_db_connection()
+    if not connection:
+        return jsonify({"error": "Database connection unavailable."}), 503
+
+    cursor = None
+    try:
+        cursor = connection.cursor(dictionary=True)
+        holidays, summary = get_holidays_for_month(cursor, year, month, holiday_type=type_filter)
+        upcoming = get_upcoming_holidays(cursor, limit=6)
+        today_holiday = get_holiday_for_date(cursor, date.today())
+        return (
+            jsonify(
+                {
+                    "year": year,
+                    "month": month,
+                    "month_year": f"{year:04d}-{month:02d}",
+                    "summary": summary,
+                    "holidays": holidays,
+                    "upcoming_holidays": upcoming,
+                    "today_holiday": today_holiday,
+                }
+            ),
+            200,
+        )
+    except mysql.connector.Error:
+        return jsonify({"error": "Failed to load holiday calendar."}), 500
+    finally:
+        close_database(cursor, connection)
+
+
+@trainer_bp.route("/calendar", methods=["GET"])
+@trainer_required
+def get_trainer_smart_calendar():
+    month_str, month_start, month_end_excl, month_err = parse_month_param(
+        request.args.get("month")
+    )
+    if month_err:
+        return jsonify({"error": month_err}), 400
+
+    def _opt_int(param_name):
+        raw = request.args.get(param_name)
+        if raw in (None, ""):
+            return None, None
+        try:
+            val = int(raw)
+            if val <= 0:
+                raise ValueError
+            return val, None
+        except (TypeError, ValueError):
+            return None, f"Invalid {param_name} parameter."
+
+    batch_id, err = _opt_int("batch_id")
+    if err:
+        return jsonify({"error": err}), 400
+    learner_id, err = _opt_int("learner_id")
+    if err:
+        return jsonify({"error": err}), 400
+
+    connection = get_db_connection()
+    if not connection:
+        return jsonify({"error": "Database connection unavailable."}), 503
+
+    cursor = None
+    try:
+        cursor = connection.cursor(dictionary=True)
+
+        cursor.execute(
+            """
+            SELECT DISTINCT tb.batch_id
+            FROM trainer_batches tb
+            WHERE tb.trainer_id = %s
+              AND tb.is_active = TRUE
+            """,
+            (g.trainer_id,),
+        )
+        assigned_batch_ids = [r["batch_id"] for r in cursor.fetchall()]
+
+        if batch_id is not None and batch_id not in assigned_batch_ids:
+            return (
+                jsonify(
+                    {
+                        "error": "Forbidden. You are not assigned to this batch."
+                    }
+                ),
+                403,
+            )
+
+        if learner_id is not None:
+            if not assigned_batch_ids:
+                return jsonify({"error": "Forbidden. No batches assigned."}), 403
+            placeholders = ",".join(["%s"] * len(assigned_batch_ids))
+            cursor.execute(
+                f"""
+                SELECT lb.learner_id
+                FROM learner_batches lb
+                WHERE lb.learner_id = %s
+                  AND lb.batch_id IN ({placeholders})
+                  AND lb.status = 'ACTIVE'
+                LIMIT 1
+                """,
+                (learner_id, *assigned_batch_ids),
+            )
+            if not cursor.fetchone():
+                return (
+                    jsonify(
+                        {
+                            "error": "Forbidden. Selected learner does not belong to your assigned batches."
+                        }
+                    ),
+                    403,
+                )
+
+        payload = build_monthly_calendar_payload(
+            cursor,
+            month_str,
+            month_start,
+            month_end_excl,
+            batch_id=batch_id,
+            learner_id=learner_id,
+            allowed_batch_ids=assigned_batch_ids,
+        )
+        return jsonify(payload), 200
+    except mysql.connector.Error:
+        return jsonify({"error": "Failed to load trainer attendance calendar."}), 500
     finally:
         close_database(cursor, connection)

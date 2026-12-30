@@ -262,4 +262,30 @@ export async function fetchTrainerLeaveRequestDetail(leaveId) {
   }
 }
 
+/**
+ * Fetch month/year holidays (automatic Sundays + approved academy holidays) & upcoming holidays.
+ */
+export async function fetchTrainerHolidays(params = {}) {
+  const endpoint = "/api/trainer/holidays";
+  try {
+    const response = await trainerHttp.get(endpoint, { params });
+    return response.data;
+  } catch (error) {
+    throw normalizeApiError(error, `GET ${endpoint}`);
+  }
+}
+
+/**
+ * Fetch Smart Attendance Calendar data strictly scoped to assigned trainer batches.
+ */
+export async function fetchTrainerSmartCalendar(params = {}) {
+  const endpoint = "/api/trainer/calendar";
+  try {
+    const response = await trainerHttp.get(endpoint, { params });
+    return response.data;
+  } catch (error) {
+    throw normalizeApiError(error, `GET ${endpoint}`);
+  }
+}
+
 export default trainerHttp;

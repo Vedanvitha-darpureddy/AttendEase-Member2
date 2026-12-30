@@ -11,6 +11,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 
 from config.database import get_db_connection
 from middleware.auth import admin_required
+from services.holiday_service import get_holiday_for_date
 
 admin_reports_bp = Blueprint(
     "admin_reports_bp", __name__, url_prefix="/api/admin/reports"
@@ -175,11 +176,7 @@ def _build_daily_report_data(cursor, args):
         if pid != batch["phase_id"]:
             return None, ("Selected batch does not belong to the chosen phase.", 400)
 
-    cursor.execute(
-        "SELECT holiday_name, description FROM holidays WHERE holiday_date = %s LIMIT 1",
-        (target_date,),
-    )
-    holiday = cursor.fetchone()
+    holiday = get_holiday_for_date(cursor, target_date)
 
     cursor.execute(
         """
@@ -274,6 +271,8 @@ def _build_daily_report_data(cursor, args):
         "attendance_date": _format_iso(target_date),
         "is_holiday": bool(holiday),
         "holiday_name": holiday["holiday_name"] if holiday else None,
+        "holiday_type": holiday["holiday_type"] if holiday else None,
+        "holiday_type_label": holiday["holiday_type_label"] if holiday else None,
         "is_future_date": is_future,
         "has_attendance_records": marked_cnt > 0,
         "summary": {
@@ -358,6 +357,7 @@ def _build_monthly_report_data(cursor, args):
             LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
             WHERE a.batch_id = %s
               AND a.attendance_date BETWEEN %s AND %s
+              AND DAYOFWEEK(a.attendance_date) <> 1
               AND h.holiday_id IS NULL
             """,
             (batch_id, start_dt, effective_end),
@@ -385,6 +385,7 @@ def _build_monthly_report_data(cursor, args):
                 LEFT JOIN holidays h ON h.holiday_date = att.attendance_date
                 WHERE att.batch_id = %s
                   AND att.attendance_date BETWEEN %s AND %s
+                  AND DAYOFWEEK(att.attendance_date) <> 1
                   AND h.holiday_id IS NULL
             ) a
                 ON a.learner_id = l.learner_id
@@ -585,6 +586,7 @@ def _build_learner_report_data(cursor, learner_id, args):
         LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
         WHERE a.learner_id = %s
           AND a.attendance_date <= %s
+          AND DAYOFWEEK(a.attendance_date) <> 1
           AND h.holiday_id IS NULL
     """
     params = [learner_id, today]
@@ -619,6 +621,7 @@ def _build_learner_report_data(cursor, learner_id, args):
         LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
         WHERE a.learner_id = %s
           AND a.attendance_date <= %s
+          AND DAYOFWEEK(a.attendance_date) <> 1
           AND h.holiday_id IS NULL
     """
     mb_params = [learner_id, today]
@@ -804,6 +807,7 @@ def _build_batch_report_data(cursor, args):
             FROM attendance att
             LEFT JOIN holidays h ON h.holiday_date = att.attendance_date
             WHERE att.batch_id = %s
+              AND DAYOFWEEK(att.attendance_date) <> 1
               AND h.holiday_id IS NULL
               {date_filter_sql}
         ) a

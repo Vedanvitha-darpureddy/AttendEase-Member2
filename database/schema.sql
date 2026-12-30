@@ -179,7 +179,12 @@ CREATE TABLE IF NOT EXISTS holidays (
     holiday_id INT AUTO_INCREMENT PRIMARY KEY,
     holiday_date DATE NOT NULL UNIQUE,
     holiday_name VARCHAR(150) NOT NULL,
-    description VARCHAR(255)
+    holiday_type ENUM('WEEKLY', 'FESTIVAL', 'PUBLIC', 'SPECIAL') NOT NULL DEFAULT 'FESTIVAL',
+    description VARCHAR(255),
+    created_by INT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (created_by) REFERENCES users(user_id) ON DELETE SET NULL
 );
 
 -- ============================================================
@@ -450,6 +455,9 @@ SELECT
     ) AS attendance_percentage
 
 FROM attendance a
+LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
+WHERE DAYOFWEEK(a.attendance_date) <> 1
+  AND h.holiday_id IS NULL
 GROUP BY a.learner_id, a.batch_id;
 
 -- ============================================================

@@ -269,6 +269,13 @@ function LearnerAttendance() {
                     <tr key={r.attendance_id}>
                       <td>
                         <strong>{formatDisplayDate(r.attendance_date)}</strong>
+                        {r.is_holiday && (
+                          <div>
+                            <span className="badge-pill badge-lavender">
+                              Holiday: {r.holiday_name}
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td>
                         <div className="cell-primary">{r.batch_name}</div>
@@ -314,6 +321,11 @@ function LearnerAttendance() {
                     <span className={getStatusBadge(r.status)}>{r.status}</span>
                   </div>
                   <div className="history-mobile-meta">
+                    {r.is_holiday && (
+                      <span>
+                        <strong>Holiday:</strong> {r.holiday_name}
+                      </span>
+                    )}
                     <span>Trainer: {r.trainer_name || "—"}</span>
                     {r.arrival_time && <span>Arrival: {r.arrival_time}</span>}
                     {(r.absence_reason || r.remarks) && (

@@ -13,6 +13,8 @@ import {
   BookOpen,
   Calendar,
   CalendarClock,
+  CalendarDays,
+  CalendarOff,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -20,13 +22,19 @@ import {
   FlaskConical,
   Layers,
   RefreshCw,
+  Sparkles,
   UserCheck,
   UserMinus,
   UserX,
   Users,
 } from "lucide-react";
 import TrainerLayout from "./TrainerLayout";
-import { clearAuthSession, fetchTrainerDashboard } from "./services/trainerApi";
+import {
+  clearAuthSession,
+  fetchTrainerDashboard,
+  fetchTrainerHolidays,
+} from "./services/trainerApi";
+import "../learner/learner.css";
 
 ChartJS.register(ArcElement, Tooltip, Legend);
 
@@ -211,6 +219,12 @@ function TrainerDashboard() {
   const [apiError, setApiError] = useState(null);
   const [previewSampleMode, setPreviewSampleMode] = useState(false);
 
+  const [calYear, setCalYear] = useState(() => new Date().getFullYear());
+  const [calMonth, setCalMonth] = useState(() => new Date().getMonth() + 1);
+  const [holidayCal, setHolidayCal] = useState({ holidays: [], upcoming_holidays: [] });
+  const [selectedCalDay, setSelectedCalDay] = useState(null);
+  const [loadingCal, setLoadingCal] = useState(true);
+
   const [todayFormatted] = useState(() =>
     new Date().toLocaleDateString("en-US", {
       weekday: "long",
@@ -267,7 +281,59 @@ function TrainerDashboard() {
     };
   }, [navigate]);
 
+  useEffect(() => {
+    let isMounted = true;
+    fetchTrainerHolidays({ year: calYear, month: calMonth })
+      .then((res) => {
+        if (!isMounted) return;
+        setHolidayCal({
+          holidays: Array.isArray(res?.holidays) ? res.holidays : [],
+          upcoming_holidays: Array.isArray(res?.upcoming_holidays)
+            ? res.upcoming_holidays
+            : [],
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (isMounted) setLoadingCal(false);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, [calYear, calMonth]);
+
   const activeData = previewSampleMode ? SAMPLE_PREVIEW_DATA : dashboardData;
+  const todayHoliday = !previewSampleMode ? activeData?.today_holiday || null : null;
+  const upcomingHolidays = useMemo(() => {
+    if (Array.isArray(holidayCal.upcoming_holidays) && holidayCal.upcoming_holidays.length > 0) {
+      return holidayCal.upcoming_holidays;
+    }
+    return Array.isArray(activeData?.upcoming_holidays)
+      ? activeData.upcoming_holidays
+      : [];
+  }, [holidayCal.upcoming_holidays, activeData]);
+
+  const holidayMap = useMemo(() => {
+    const map = {};
+    for (const h of holidayCal.holidays || []) {
+      map[h.holiday_date] = h;
+    }
+    return map;
+  }, [holidayCal.holidays]);
+
+  const calDaysInMonth = new Date(calYear, calMonth, 0).getDate();
+  const calFirstWeekday = new Date(calYear, calMonth - 1, 1).getDay();
+  const calMonthTitle = new Date(calYear, calMonth - 1, 1).toLocaleDateString(
+    "en-US",
+    { month: "long", year: "numeric" }
+  );
+  const selectedCalIso = selectedCalDay
+    ? `${String(calYear).padStart(4, "0")}-${String(calMonth).padStart(
+        2,
+        "0"
+      )}-${String(selectedCalDay).padStart(2, "0")}`
+    : null;
+  const selectedCalHoliday = selectedCalIso ? holidayMap[selectedCalIso] : null;
   const summary = activeData?.summary || activeData?.stats || {};
   const analytics = activeData?.attendance_analytics || {};
   const assignedBatches = useMemo(
@@ -487,6 +553,27 @@ function TrainerDashboard() {
           </button>
         </div>
       </section>
+
+      {/* Today Holiday Notice */}
+      {todayHoliday && (
+        <section className="status-banner warning" role="alert">
+          <div className="status-banner-content">
+            <CalendarOff size={20} />
+            <div>
+              <strong>
+                {todayHoliday.holiday_name} ({todayHoliday.holiday_date})
+              </strong>
+              <p>
+                Today is a holiday. Attendance marking is disabled across your
+                assigned batches.
+                {todayHoliday.holiday_type_label
+                  ? ` (${todayHoliday.holiday_type_label})`
+                  : ""}
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* API Status / Preview Mode Banner */}
       {previewSampleMode && (
@@ -929,6 +1016,217 @@ function TrainerDashboard() {
                   </div>
                   <span className={getStatusPillClass(act.status)}>
                     {act.status}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </article>
+      </section>
+
+      {/* Academy Holiday Calendar & Upcoming Holidays */}
+      <section className="dashboard-two-col">
+        <article className="panel-card">
+          <div className="panel-header">
+            <div>
+              <h3>
+                <CalendarDays
+                  size={16}
+                  style={{ verticalAlign: "middle", marginRight: 6 }}
+                />
+                Academy Holiday Calendar ({calMonthTitle})
+              </h3>
+              <p>
+                Every Sunday is automatically observed as a Weekly Holiday.
+                Click any date to inspect details.
+              </p>
+            </div>
+            <div className="attendance-submit-group">
+              <button
+                type="button"
+                className="btn btn-xs btn-outline"
+                onClick={() => navigate("/trainer/calendar")}
+              >
+                <span>Smart Attendance Calendar</span>
+                <ArrowRight size={13} />
+              </button>
+              <select
+                aria-label="Holiday calendar month"
+                className="filter-select compact"
+                value={calMonth}
+                onChange={(e) => {
+                  setLoadingCal(true);
+                  setCalMonth(Number(e.target.value));
+                  setSelectedCalDay(null);
+                }}
+              >
+                {[
+                  "Jan",
+                  "Feb",
+                  "Mar",
+                  "Apr",
+                  "May",
+                  "Jun",
+                  "Jul",
+                  "Aug",
+                  "Sep",
+                  "Oct",
+                  "Nov",
+                  "Dec",
+                ].map((label, idx) => (
+                  <option key={label} value={idx + 1}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Holiday calendar year"
+                className="filter-select compact"
+                value={calYear}
+                onChange={(e) => {
+                  setLoadingCal(true);
+                  setCalYear(Number(e.target.value));
+                  setSelectedCalDay(null);
+                }}
+              >
+                {[2025, 2026, 2027, 2028].map((yr) => (
+                  <option key={yr} value={yr}>
+                    {yr}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {loadingCal ? (
+            <div className="panel-loading">Loading holiday calendar...</div>
+          ) : (
+            <>
+              <div className="learner-cal-weekdays">
+                {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => (
+                  <div className="learner-cal-weekday" key={d}>
+                    {d}
+                  </div>
+                ))}
+              </div>
+              <div className="learner-cal-grid">
+                {Array.from({ length: calFirstWeekday }).map((_, idx) => (
+                  <div className="learner-cal-empty" key={`tr-emp-${idx}`} />
+                ))}
+                {Array.from({ length: calDaysInMonth }, (_, idx) => {
+                  const day = idx + 1;
+                  const iso = `${String(calYear).padStart(4, "0")}-${String(
+                    calMonth
+                  ).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+                  const hol = holidayMap[iso];
+                  const isSun =
+                    new Date(calYear, calMonth - 1, day).getDay() === 0;
+                  const cls = hol
+                    ? hol.holiday_type === "WEEKLY"
+                      ? "st-sunday"
+                      : "st-holiday"
+                    : isSun
+                      ? "st-sunday"
+                      : "st-unmarked";
+                  const tagLabel = hol
+                    ? hol.holiday_type === "WEEKLY"
+                      ? "Sunday"
+                      : hol.holiday_name
+                    : isSun
+                      ? "Sunday"
+                      : "Work";
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      className={`learner-cal-day ${cls} ${
+                        selectedCalDay === day ? "is-selected" : ""
+                      }`}
+                      onClick={() => setSelectedCalDay(day)}
+                      title={hol ? hol.holiday_name : iso}
+                    >
+                      <span className="learner-cal-num">{day}</span>
+                      <span className="learner-cal-tag">{tagLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedCalIso && (
+                <div className="confirm-details-box" style={{ marginTop: 14 }}>
+                  <div className="confirm-detail-row">
+                    <span>Selected Date</span>
+                    <strong>{selectedCalIso}</strong>
+                  </div>
+                  <div className="confirm-detail-row">
+                    <span>Status</span>
+                    <strong>
+                      {selectedCalHoliday
+                        ? selectedCalHoliday.holiday_name
+                        : "Working Day (Attendance Allowed)"}
+                    </strong>
+                  </div>
+                  {selectedCalHoliday && (
+                    <div className="confirm-detail-row">
+                      <span>Type</span>
+                      <strong>{selectedCalHoliday.holiday_type_label}</strong>
+                    </div>
+                  )}
+                  {selectedCalHoliday?.description && (
+                    <div className="confirm-detail-row stack">
+                      <span>Description</span>
+                      <p>{selectedCalHoliday.description}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </article>
+
+        <article className="panel-card">
+          <div className="panel-header">
+            <div>
+              <h3>
+                <Sparkles
+                  size={16}
+                  style={{ verticalAlign: "middle", marginRight: 6 }}
+                />
+                Upcoming Holidays
+              </h3>
+              <p>Sundays &amp; approved academy holidays</p>
+            </div>
+          </div>
+
+          {upcomingHolidays.length === 0 ? (
+            <div className="empty-state">
+              <Calendar size={26} />
+              <h4>No upcoming holidays listed</h4>
+              <p>Scheduled academy holidays will appear here.</p>
+            </div>
+          ) : (
+            <ul className="compact-list">
+              {upcomingHolidays.map((h) => (
+                <li
+                  className="compact-list-item"
+                  key={`${h.holiday_date}-${h.holiday_name}`}
+                >
+                  <div className="compact-item-main">
+                    <strong>{h.holiday_name || h.name}</strong>
+                    <span className="compact-item-sub">
+                      {formatDisplayDate(h.holiday_date || h.date)}
+                      {h.day_name ? ` (${h.day_name})` : ""}
+                      {h.description ? ` · ${h.description}` : ""}
+                    </span>
+                  </div>
+                  <span
+                    className={`badge-pill ${
+                      h.holiday_type === "WEEKLY"
+                        ? "badge-neutral"
+                        : "badge-lavender"
+                    }`}
+                  >
+                    {h.holiday_type_label || h.holiday_type || "Holiday"}
                   </span>
                 </li>
               ))}

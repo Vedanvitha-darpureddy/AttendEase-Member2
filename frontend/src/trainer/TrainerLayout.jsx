@@ -7,6 +7,7 @@ import {
   History,
   FileEdit,
   CalendarClock,
+  CalendarRange,
   LogOut,
   Bell,
   ChevronDown,
@@ -25,6 +26,7 @@ const NAV_ITEMS = [
   { to: "/trainer/batches", label: "Assigned Batches", icon: Layers },
   { to: "/trainer/attendance", label: "Mark Attendance", icon: ClipboardCheck },
   { to: "/trainer/history", label: "Attendance History", icon: History },
+  { to: "/trainer/calendar", label: "Smart Attendance Calendar", icon: CalendarRange },
   { to: "/trainer/correction", label: "Attendance Corrections", icon: FileEdit },
   { to: "/trainer/leaves", label: "Leave Requests", icon: CalendarClock },
 ];

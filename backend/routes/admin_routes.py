@@ -8,6 +8,8 @@ from flask import Blueprint, g, jsonify, request
 
 from config.database import get_db_connection
 from middleware.auth import admin_required
+from services.calendar_service import build_monthly_calendar_payload, parse_month_param
+from services.holiday_service import get_holiday_for_date, get_upcoming_holidays
 
 admin_bp = Blueprint("admin_bp", __name__, url_prefix="/api/admin")
 
@@ -436,36 +438,46 @@ def admin_dashboard_summary():
         )
         today_map = {r["attendance_status"]: int(r["cnt"] or 0) for r in cursor.fetchall()}
 
+        today_holiday = get_holiday_for_date(cursor, date.today())
+        upcoming_holidays = get_upcoming_holidays(cursor, limit=6)
+
         present_today = today_map.get("PRESENT", 0)
         absent_today = today_map.get("ABSENT", 0)
         late_today = today_map.get("LATE", 0)
         on_leave_today = today_map.get("ON_LEAVE", 0)
         eligible_today = present_today + absent_today + late_today
         attendance_pct = (
-            round(((present_today + late_today) / eligible_today) * 100, 1)
-            if eligible_today > 0
-            else 0.0
+            0.0
+            if today_holiday
+            else (
+                round(((present_today + late_today) / eligible_today) * 100, 1)
+                if eligible_today > 0
+                else 0.0
+            )
         )
 
         cursor.execute(
             """
             SELECT
-                attendance_date,
-                SUM(attendance_status = 'PRESENT') AS present_count,
-                SUM(attendance_status = 'ABSENT') AS absent_count,
-                SUM(attendance_status = 'LATE') AS late_count,
-                SUM(attendance_status = 'ON_LEAVE') AS on_leave_count,
+                a.attendance_date,
+                SUM(a.attendance_status = 'PRESENT') AS present_count,
+                SUM(a.attendance_status = 'ABSENT') AS absent_count,
+                SUM(a.attendance_status = 'LATE') AS late_count,
+                SUM(a.attendance_status = 'ON_LEAVE') AS on_leave_count,
                 ROUND(
                     (
-                        SUM(attendance_status IN ('PRESENT', 'LATE'))
-                        / NULLIF(SUM(attendance_status IN ('PRESENT', 'ABSENT', 'LATE')), 0)
+                        SUM(a.attendance_status IN ('PRESENT', 'LATE'))
+                        / NULLIF(SUM(a.attendance_status IN ('PRESENT', 'ABSENT', 'LATE')), 0)
                     ) * 100,
                     1
                 ) AS rate
-            FROM attendance
-            WHERE attendance_date >= CURDATE() - INTERVAL 6 DAY
-            GROUP BY attendance_date
-            ORDER BY attendance_date ASC
+            FROM attendance a
+            LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
+            WHERE a.attendance_date >= CURDATE() - INTERVAL 6 DAY
+              AND DAYOFWEEK(a.attendance_date) <> 1
+              AND h.holiday_id IS NULL
+            GROUP BY a.attendance_date
+            ORDER BY a.attendance_date ASC
             """
         )
         trend_rows = cursor.fetchall()
@@ -527,6 +539,8 @@ def admin_dashboard_summary():
                         "attendance_percentage": attendance_pct,
                         "pending_leaves_count": int(counts.get("pending_leaves_count") or 0),
                     },
+                    "today_holiday": today_holiday,
+                    "upcoming_holidays": upcoming_holidays,
                     "trend": [
                         {
                             "date": _format_iso(t["attendance_date"]),
@@ -1858,5 +1872,61 @@ def toggle_admin_learner_status(learner_id):
         if connection.is_connected():
             connection.rollback()
         return jsonify({"error": "Failed to update learner status."}), 500
+    finally:
+        _close_db(cursor, connection)
+@admin_bp.route("/attendance/calendar", methods=["GET"])
+@admin_required
+def admin_attendance_calendar():
+    month_str, month_start, month_end_excl, month_err = parse_month_param(
+        request.args.get("month")
+    )
+    if month_err:
+        return jsonify({"error": month_err}), 400
+
+    def _opt_int(param_name):
+        raw = request.args.get(param_name)
+        if raw in (None, ""):
+            return None, None
+        try:
+            val = int(raw)
+            if val <= 0:
+                raise ValueError
+            return val, None
+        except (TypeError, ValueError):
+            return None, f"Invalid {param_name} parameter."
+
+    phase_id, err = _opt_int("phase_id")
+    if err:
+        return jsonify({"error": err}), 400
+    batch_id, err = _opt_int("batch_id")
+    if err:
+        return jsonify({"error": err}), 400
+    trainer_id, err = _opt_int("trainer_id")
+    if err:
+        return jsonify({"error": err}), 400
+    learner_id, err = _opt_int("learner_id")
+    if err:
+        return jsonify({"error": err}), 400
+
+    connection = get_db_connection()
+    if not connection:
+        return jsonify({"error": "Database connection unavailable."}), 503
+
+    cursor = None
+    try:
+        cursor = connection.cursor(dictionary=True)
+        payload = build_monthly_calendar_payload(
+            cursor,
+            month_str,
+            month_start,
+            month_end_excl,
+            phase_id=phase_id,
+            batch_id=batch_id,
+            trainer_id=trainer_id,
+            learner_id=learner_id,
+        )
+        return jsonify(payload), 200
+    except mysql.connector.Error:
+        return jsonify({"error": "Failed to load admin attendance calendar."}), 500
     finally:
         _close_db(cursor, connection)

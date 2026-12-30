@@ -254,3 +254,73 @@ export async function downloadAdminReportExport(params = {}) {
     throw normalizeApiError(err, `GET ${endpoint}`);
   }
 }
+
+export async function fetchAdminHolidays(params = {}) {
+  const endpoint = "/api/admin/holidays";
+  try {
+    const res = await adminConsoleHttp.get(endpoint, { params });
+    return res.data;
+  } catch (err) {
+    throw normalizeApiError(err, `GET ${endpoint}`);
+  }
+}
+
+export async function createAdminHoliday(payload) {
+  const endpoint = "/api/admin/holidays";
+  try {
+    const res = await adminConsoleHttp.post(endpoint, payload);
+    return res.data;
+  } catch (err) {
+    throw normalizeApiError(err, `POST ${endpoint}`);
+  }
+}
+
+export async function updateAdminHoliday(holidayId, payload) {
+  const endpoint = `/api/admin/holidays/${holidayId}`;
+  try {
+    const res = await adminConsoleHttp.put(endpoint, payload);
+    return res.data;
+  } catch (err) {
+    throw normalizeApiError(err, `PUT ${endpoint}`);
+  }
+}
+
+export async function deleteAdminHoliday(holidayId) {
+  const endpoint = `/api/admin/holidays/${holidayId}`;
+  try {
+    const res = await adminConsoleHttp.delete(endpoint);
+    return res.data;
+  } catch (err) {
+    throw normalizeApiError(err, `DELETE ${endpoint}`);
+  }
+}
+
+export async function fetchAdminHolidayPresets(params = {}) {
+  const endpoint = "/api/admin/holidays/presets";
+  try {
+    const res = await adminConsoleHttp.get(endpoint, { params });
+    return res.data;
+  } catch (err) {
+    throw normalizeApiError(err, `GET ${endpoint}`);
+  }
+}
+
+export async function importAdminHolidays(payload) {
+  const endpoint = "/api/admin/holidays/import";
+  try {
+    const res = await adminConsoleHttp.post(endpoint, payload);
+    return res.data;
+  } catch (err) {
+    throw normalizeApiError(err, `POST ${endpoint}`);
+  }
+}
+
+export async function fetchAdminAttendanceCalendar(params = {}) {
+  const endpoint = "/api/admin/attendance/calendar";
+  try {
+    const res = await adminConsoleHttp.get(endpoint, { params });
+    return res.data;
+  } catch (err) {
+    throw normalizeApiError(err, `GET ${endpoint}`);
+  }
+}

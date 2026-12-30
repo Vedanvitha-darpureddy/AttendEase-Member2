@@ -24,7 +24,7 @@ const LEARNER_NAV_ITEMS = [
   { to: "/learner/attendance", label: "My Attendance", icon: ClipboardCheck },
   {
     to: "/learner/calendar",
-    label: "Attendance Calendar",
+    label: "My Attendance Calendar",
     icon: CalendarDays,
   },
   {

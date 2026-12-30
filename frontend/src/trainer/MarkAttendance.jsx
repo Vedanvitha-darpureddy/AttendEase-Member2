@@ -686,10 +686,15 @@ function MarkAttendance() {
           <div className="status-banner-content">
             <CalendarOff size={20} />
             <div>
-              <strong>Academy Holiday: {holidayInfo.holiday_name}</strong>
+              <strong>
+                {holidayInfo.holiday_name} ({holidayInfo.holiday_date})
+              </strong>
               <p>
-                Attendance cannot be marked on non-working holidays (
-                {holidayInfo.holiday_date}).
+                Today is a holiday. Attendance marking is disabled.
+                {holidayInfo.holiday_type_label
+                  ? ` (${holidayInfo.holiday_type_label})`
+                  : ""}
+                {holidayInfo.description ? ` — ${holidayInfo.description}` : ""}
               </p>
             </div>
           </div>

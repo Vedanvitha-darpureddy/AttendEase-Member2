@@ -10,6 +10,11 @@ from flask import Blueprint, g, jsonify, request
 from config.database import get_db_connection
 from middleware.auth import learner_password_change_required, learner_required
 from routes.auth_routes import _verify_password
+from services.calendar_service import build_monthly_calendar_payload
+from services.holiday_service import (
+    get_holidays_for_month,
+    get_upcoming_holidays,
+)
 
 learner_portal_bp = Blueprint(
     "learner_portal_bp", __name__, url_prefix="/api/learner"
@@ -250,7 +255,7 @@ def get_learner_dashboard():
         batch_clause = " AND a.batch_id = %s" if batch_filter is not None else ""
         batch_params = (batch_filter,) if batch_filter is not None else ()
 
-        # Selected month attendance counts
+        # Selected month attendance counts (excluding Sundays & academy holidays)
         cursor.execute(
             f"""
             SELECT
@@ -260,9 +265,12 @@ def get_learner_dashboard():
                 COALESCE(SUM(a.attendance_status = 'ON_LEAVE'), 0) AS on_leave_days,
                 COUNT(*) AS total_recorded_days
             FROM attendance a
+            LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
             WHERE a.learner_id = %s
               AND a.attendance_date >= %s
               AND a.attendance_date < %s
+              AND DAYOFWEEK(a.attendance_date) <> 1
+              AND h.holiday_id IS NULL
               {batch_clause}
             """,
             (g.learner_id, month_start, month_end, *batch_params),
@@ -276,7 +284,7 @@ def get_learner_dashboard():
         m_working = m_eligible + m_leave
         m_pct = _compute_percentage(m_present, m_absent, m_late)
 
-        # Overall all-time statistics
+        # Overall all-time statistics (excluding Sundays & academy holidays)
         cursor.execute(
             f"""
             SELECT
@@ -286,7 +294,10 @@ def get_learner_dashboard():
                 COALESCE(SUM(a.attendance_status = 'ON_LEAVE'), 0) AS on_leave_days,
                 COUNT(*) AS total_recorded_days
             FROM attendance a
+            LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
             WHERE a.learner_id = %s
+              AND DAYOFWEEK(a.attendance_date) <> 1
+              AND h.holiday_id IS NULL
               {batch_clause}
             """,
             (g.learner_id, *batch_params),
@@ -300,19 +311,12 @@ def get_learner_dashboard():
         o_working = o_eligible + o_leave
         o_pct = _compute_percentage(o_present, o_absent, o_late)
 
-        # Holidays in selected month
-        cursor.execute(
-            """
-            SELECT holiday_date, holiday_name, description
-            FROM holidays
-            WHERE holiday_date >= %s AND holiday_date < %s
-            ORDER BY holiday_date ASC
-            """,
-            (month_start, month_end),
+        # Holidays in selected month (automatic Sundays + academy holidays)
+        month_holidays, _ = get_holidays_for_month(
+            cursor, month_start.year, month_start.month
         )
-        month_holidays = cursor.fetchall()
 
-        # Monthly analytics (last 6 months with attendance records)
+        # Monthly analytics (last 6 months with non-holiday attendance records)
         cursor.execute(
             f"""
             SELECT
@@ -322,7 +326,10 @@ def get_learner_dashboard():
                 COALESCE(SUM(a.attendance_status = 'LATE'), 0) AS late_days,
                 COALESCE(SUM(a.attendance_status = 'ON_LEAVE'), 0) AS on_leave_days
             FROM attendance a
+            LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
             WHERE a.learner_id = %s
+              AND DAYOFWEEK(a.attendance_date) <> 1
+              AND h.holiday_id IS NULL
               {batch_clause}
             GROUP BY ym
             ORDER BY ym DESC
@@ -470,24 +477,8 @@ def get_learner_dashboard():
             for lv in cursor.fetchall()
         ]
 
-        # Upcoming academy holidays & announcements/notifications
-        cursor.execute(
-            """
-            SELECT holiday_date, holiday_name, description
-            FROM holidays
-            WHERE holiday_date >= CURDATE()
-            ORDER BY holiday_date ASC
-            LIMIT 5
-            """
-        )
-        upcoming_holidays = [
-            {
-                "date": _format_iso(h["holiday_date"]),
-                "name": h["holiday_name"],
-                "description": h["description"],
-            }
-            for h in cursor.fetchall()
-        ]
+        # Upcoming academy holidays & announcements/notifications (Sundays + DB holidays)
+        upcoming_holidays = get_upcoming_holidays(cursor, limit=6)
 
         notifications = []
         for lv in recent_leaves[:3]:
@@ -620,6 +611,9 @@ def get_learner_attendance():
                 b.batch_name,
                 p.phase_name,
                 tu.full_name AS trainer_name,
+                h.holiday_id AS db_holiday_id,
+                h.holiday_name AS db_holiday_name,
+                h.holiday_type AS db_holiday_type,
                 (
                     SELECT COUNT(*)
                     FROM attendance_audit_logs aal
@@ -637,6 +631,7 @@ def get_learner_attendance():
             INNER JOIN phases p ON p.phase_id = b.phase_id
             INNER JOIN trainers t ON t.trainer_id = a.trainer_id
             INNER JOIN users tu ON tu.user_id = t.user_id
+            LEFT JOIN holidays h ON h.holiday_date = a.attendance_date
             WHERE a.learner_id = %s
         """
         params = [g.learner_id]
@@ -655,41 +650,62 @@ def get_learner_attendance():
         cursor.execute(sql, tuple(params))
         rows = cursor.fetchall()
 
-        present_cnt = sum(1 for r in rows if r["attendance_status"] == "PRESENT")
-        absent_cnt = sum(1 for r in rows if r["attendance_status"] == "ABSENT")
-        late_cnt = sum(1 for r in rows if r["attendance_status"] == "LATE")
-        leave_cnt = sum(1 for r in rows if r["attendance_status"] == "ON_LEAVE")
+        records_out = []
+        valid_present = 0
+        valid_absent = 0
+        valid_late = 0
+        valid_leave = 0
+        for r in rows:
+            att_dt = r["attendance_date"]
+            is_sun = hasattr(att_dt, "weekday") and att_dt.weekday() == 6
+            is_hol = bool(r["db_holiday_id"] is not None or is_sun)
+            hol_name = r["db_holiday_name"] or ("Sunday (Weekly Holiday)" if is_sun else None)
+            hol_type = r["db_holiday_type"] or ("WEEKLY" if is_sun else None)
+
+            if not is_hol:
+                if r["attendance_status"] == "PRESENT":
+                    valid_present += 1
+                elif r["attendance_status"] == "ABSENT":
+                    valid_absent += 1
+                elif r["attendance_status"] == "LATE":
+                    valid_late += 1
+                elif r["attendance_status"] == "ON_LEAVE":
+                    valid_leave += 1
+
+            records_out.append(
+                {
+                    "attendance_id": r["attendance_id"],
+                    "attendance_date": _format_iso(att_dt),
+                    "status": r["attendance_status"],
+                    "arrival_time": _format_time(r["arrival_time"]),
+                    "absence_reason": r["absence_reason"],
+                    "remarks": r["remarks"],
+                    "marked_at": _format_iso(r["marked_at"]),
+                    "batch_id": r["batch_id"],
+                    "batch_name": r["batch_name"],
+                    "phase_name": r["phase_name"],
+                    "trainer_name": r["trainer_name"],
+                    "correction_count": int(r["correction_count"] or 0),
+                    "last_correction_reason": r["last_correction_reason"],
+                    "is_holiday": is_hol,
+                    "holiday_name": hol_name,
+                    "holiday_type": hol_type,
+                }
+            )
 
         return (
             jsonify(
                 {
                     "learner": profile,
-                    "records": [
-                        {
-                            "attendance_id": r["attendance_id"],
-                            "attendance_date": _format_iso(r["attendance_date"]),
-                            "status": r["attendance_status"],
-                            "arrival_time": _format_time(r["arrival_time"]),
-                            "absence_reason": r["absence_reason"],
-                            "remarks": r["remarks"],
-                            "marked_at": _format_iso(r["marked_at"]),
-                            "batch_id": r["batch_id"],
-                            "batch_name": r["batch_name"],
-                            "phase_name": r["phase_name"],
-                            "trainer_name": r["trainer_name"],
-                            "correction_count": int(r["correction_count"] or 0),
-                            "last_correction_reason": r["last_correction_reason"],
-                        }
-                        for r in rows
-                    ],
+                    "records": records_out,
                     "summary": {
-                        "total_records": len(rows),
-                        "present": present_cnt,
-                        "absent": absent_cnt,
-                        "late": late_cnt,
-                        "on_leave": leave_cnt,
+                        "total_records": len(records_out),
+                        "present": valid_present,
+                        "absent": valid_absent,
+                        "late": valid_late,
+                        "on_leave": valid_leave,
                         "attendance_percentage": _compute_percentage(
-                            present_cnt, absent_cnt, late_cnt
+                            valid_present, valid_absent, valid_late
                         ),
                     },
                 }
@@ -733,65 +749,26 @@ def get_learner_calendar():
             msg, code = batch_err
             return jsonify({"error": msg}), code
 
-        sql = """
-            SELECT
-                a.attendance_date,
-                a.attendance_status,
-                a.arrival_time,
-                a.absence_reason,
-                b.batch_name,
-                p.phase_name
-            FROM attendance a
-            INNER JOIN batches b ON b.batch_id = a.batch_id
-            INNER JOIN phases p ON p.phase_id = b.phase_id
-            WHERE a.learner_id = %s
-              AND a.attendance_date >= %s
-              AND a.attendance_date < %s
-        """
-        params = [g.learner_id, month_start, month_end]
-        if batch_filter is not None:
-            sql += " AND a.batch_id = %s"
-            params.append(batch_filter)
-        sql += " ORDER BY a.attendance_date ASC, a.attendance_id ASC"
-        cursor.execute(sql, tuple(params))
-
-        attendance_list = [
-            {
-                "date": _format_iso(r["attendance_date"]),
-                "status": r["attendance_status"],
-                "arrival_time": _format_time(r["arrival_time"]),
-                "absence_reason": r["absence_reason"],
-                "batch_name": r["batch_name"],
-                "phase_name": r["phase_name"],
-            }
-            for r in cursor.fetchall()
-        ]
-
-        cursor.execute(
-            """
-            SELECT holiday_date, holiday_name, description
-            FROM holidays
-            WHERE holiday_date >= %s AND holiday_date < %s
-            ORDER BY holiday_date ASC
-            """,
-            (month_start, month_end),
+        payload = build_monthly_calendar_payload(
+            cursor,
+            month_str,
+            month_start,
+            month_end,
+            batch_id=batch_filter,
+            learner_id=g.learner_id,
         )
-        holidays = [
-            {
-                "date": _format_iso(h["holiday_date"]),
-                "name": h["holiday_name"],
-                "description": h["description"],
-                "status": "HOLIDAY",
-            }
-            for h in cursor.fetchall()
-        ]
 
         return (
             jsonify(
                 {
                     "month": month_str,
-                    "attendance": attendance_list,
-                    "holidays": holidays,
+                    "attendance": payload["records"],
+                    "holidays": payload["holidays"],
+                    "holiday_summary": payload["holiday_summary"],
+                    "summary": payload["summary"],
+                    "approved_leaves": payload["approved_leaves"],
+                    "corrections": payload["corrections"],
+                    "daily_overview": payload["daily_overview"],
                 }
             ),
             200,

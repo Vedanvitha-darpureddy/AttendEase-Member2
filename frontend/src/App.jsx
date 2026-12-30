@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback, useState } from "react";
 import {
   BrowserRouter,
   Navigate,
@@ -12,6 +12,7 @@ import MarkAttendance from "./trainer/MarkAttendance";
 import AttendanceHistory from "./trainer/AttendanceHistory";
 import AttendanceCorrection from "./trainer/AttendanceCorrection";
 import TrainerLeaveRequests from "./trainer/TrainerLeaveRequests";
+import TrainerSmartCalendar from "./trainer/TrainerSmartCalendar";
 import TrainerLogin from "./trainer/TrainerLogin";
 import LearnerLeavePortal, { LearnerLogin } from "./leave/LearnerLeavePortal";
 import LearnerDashboard from "./learner/LearnerDashboard";
@@ -25,8 +26,11 @@ import AdminDashboard from "./admin/AdminDashboard";
 import AdminBatches from "./admin/AdminBatches";
 import AdminTrainers from "./admin/AdminTrainers";
 import AdminLearners from "./admin/AdminLearners";
+import AdminHolidays from "./admin/AdminHolidays";
+import AdminSmartCalendar from "./admin/AdminSmartCalendar";
 import AdminReports from "./admin/AdminReports";
 import WelcomePage from "./WelcomePage";
+import SplashScreen from "./components/SplashScreen";
 import { getAuthToken } from "./trainer/services/trainerApi";
 import {
   getAdminToken,
@@ -105,11 +109,29 @@ function AdminPublicRoute({ children }) {
   return children;
 }
 
+let hasPlayedSplashInPageLoad = false;
+
+function HomeRoute() {
+  const [showSplash, setShowSplash] = useState(() => !hasPlayedSplashInPageLoad);
+
+  const handleSplashComplete = useCallback(() => {
+    hasPlayedSplashInPageLoad = true;
+    setShowSplash(false);
+  }, []);
+
+  return (
+    <>
+      {showSplash && <SplashScreen onComplete={handleSplashComplete} />}
+      <WelcomePage />
+    </>
+  );
+}
+
 function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<WelcomePage />} />
+        <Route path="/" element={<HomeRoute />} />
         <Route
           path="/login"
           element={<Navigate to="/trainer/login" replace />}
@@ -151,6 +173,14 @@ function App() {
           element={
             <TrainerProtectedRoute>
               <AttendanceHistory />
+            </TrainerProtectedRoute>
+          }
+        />
+        <Route
+          path="/trainer/calendar"
+          element={
+            <TrainerProtectedRoute>
+              <TrainerSmartCalendar />
             </TrainerProtectedRoute>
           }
         />
@@ -272,6 +302,22 @@ function App() {
           element={
             <AdminProtectedRoute>
               <AdminLeaveManagement />
+            </AdminProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/holidays"
+          element={
+            <AdminProtectedRoute>
+              <AdminHolidays />
+            </AdminProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/calendar"
+          element={
+            <AdminProtectedRoute>
+              <AdminSmartCalendar />
             </AdminProtectedRoute>
           }
         />

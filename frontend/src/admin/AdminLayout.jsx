@@ -3,6 +3,8 @@ import { NavLink, useNavigate } from "react-router-dom";
 import {
   BarChart3,
   CalendarClock,
+  CalendarDays,
+  CalendarRange,
   ChevronDown,
   GraduationCap,
   Layers,
@@ -25,6 +27,8 @@ const ADMIN_NAV_ITEMS = [
   { to: "/admin/trainers", label: "Trainers", icon: UserCog },
   { to: "/admin/learners", label: "Learners", icon: Users },
   { to: "/admin/leaves", label: "Leave & Permissions", icon: CalendarClock },
+  { to: "/admin/holidays", label: "Holiday Management", icon: CalendarDays },
+  { to: "/admin/calendar", label: "Smart Attendance Calendar", icon: CalendarRange },
   { to: "/admin/reports", label: "Attendance Reports", icon: BarChart3 },
 ];
 

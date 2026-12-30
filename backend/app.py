@@ -7,6 +7,7 @@ from routes.trainer_routes import trainer_bp
 from routes.leave_routes import learner_bp, admin_leave_bp
 from routes.admin_routes import admin_bp
 from routes.admin_reports_routes import admin_reports_bp
+from routes.admin_holiday_routes import admin_holiday_bp
 from routes.learner_portal_routes import learner_portal_bp
 
 # 1. Create Flask application first
@@ -29,6 +30,7 @@ app.register_blueprint(learner_portal_bp)
 app.register_blueprint(admin_leave_bp)
 app.register_blueprint(admin_bp)
 app.register_blueprint(admin_reports_bp)
+app.register_blueprint(admin_holiday_bp)
 
 
 # 4. Root route
