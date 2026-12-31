@@ -16,7 +16,8 @@ app = Flask(__name__)
 # 2. Configure CORS
 CORS(app, origins=[
     "http://localhost:5173",
-    "http://192.168.29.171:5173"
+    "http://192.168.29.171:5173",
+    "https://attendease-calibo.onrender.com",
 ],
     allow_headers=["Content-Type", "Authorization"],
     methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
